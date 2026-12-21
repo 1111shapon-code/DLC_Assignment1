@@ -1,0 +1,6 @@
+data/
+.venv/
+.ipynb_checkpoints/
+results/inspect_locally.csv
+results/*.pt
+*.zip
