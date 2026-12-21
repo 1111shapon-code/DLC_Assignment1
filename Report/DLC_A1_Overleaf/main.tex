@@ -1,0 +1,338 @@
+\documentclass[conference]{IEEEtran}
+\usepackage{graphicx,booktabs,amsmath,array,url,cite}
+\title{Leakage-Aware Data Preparation and Comparative Intrusion Detection on CIC-IDS2017}
+\author{\IEEEauthorblockN{Aldemkhan Shapagat}
+\IEEEauthorblockA{CS2432, Astana IT University\\Deep Learning in Cybersecurity -- Assignment 1\\Instructor: Abdulla Aigerim}}
+\begin{document}
+\maketitle
+\begin{abstract}
+Reliable evaluation of network intrusion detection requires controlling leakage between training and testing. This study audits 2,830,743 CIC-IDS2017 network flows, removes redundant features, ambiguous feature vectors and duplicate flows, and constructs stratified training, validation and test partitions with zero shared pre-imputation feature hashes. Logistic regression, histogram gradient boosting and a PyTorch multilayer perceptron (MLP) are compared using average precision (AP), threshold-based metrics and computational cost. Gradient boosting obtains test AP of 0.999903 and F1 of 0.997172, exceeding the three-seed mean MLP AP of 0.998305. The best detector produces 97 false positives and misses 188 attacks. A deliberately leaky split contains 58,676 exact raw-feature copies of training rows; however, its precision decreases rather than increases. The results support careful dataset auditing and validation, rather than interpreting near-perfect benchmark accuracy as operational readiness.
+\end{abstract}
+\begin{IEEEkeywords}
+network intrusion detection, CIC-IDS2017, data leakage, PyTorch, multilayer perceptron, average precision
+\end{IEEEkeywords}
+\section{Introduction}
+A security operations centre (SOC) must distinguish malicious network flows from ordinary traffic while limiting the workload imposed by false alerts. A vendor's reported accuracy of 99.9\% on a public dataset is not, by itself, sufficient evidence that a detector will generalize to an unseen network. A classifier can exploit repeated examples, capture-specific patterns or information from the evaluation set rather than attack behaviour. Such mistakes are particularly important in machine learning for computer security \cite{arp2022}.
+
+CIC-IDS2017 provides labelled benign and malicious traffic generated over five working days \cite{cic}. It is convenient for binary flow classification, but the literature documents labelling and flow-generation problems \cite{engelen2021}. This report uses a leakage-aware protocol to answer three practical questions: which data quality issues affect evaluation, whether a neural network improves on simpler models, and how a naive preparation procedure changes measured results. Average precision (AP), a discrete summary of the precision--recall curve, is the primary metric rather than accuracy alone. The experiment follows the assignment's prescribed data, preprocessing and evaluation protocol.
+
+\section{Data Audit (Task 1)}
+\subsection{Dataset composition}
+The original \texttt{MachineLearningCSV.zip} archive contains eight CSV files and 78 numeric features per flow. The archive checksum was checked against the supplied MD5 file (Fig.~\ref{ev:01}). Numeric columns were loaded as 32-bit floats, whitespace stripped from column names, and source/session metadata retained separately. Original labels were retained for attack-specific analysis; the binary target is zero for BENIGN and one for any attack. Source identifiers, timestamps and IP addresses are not predictors.
+
+Table~\ref{tab:days} gives the raw distribution. The majority class contains 2,273,097 flows (80.30\%); 557,646 flows (19.70\%) are attacks. Friday and Wednesday contain most attacks. Monday contains only benign traffic, reflecting the baseline traffic collection before attack activities \cite{cic}. This pool is useful for studying normal traffic and false alarms, although it does not represent all future benign networks.
+
+\begin{table}[!htbp]
+\caption{Raw traffic distribution by capture day.}\label{tab:days}
+\centering\footnotesize
+\begin{tabular}{lrrr}
+\toprule Day & Benign & Attack & Total\\\midrule
+Monday &529,918&0&529,918\\
+Tuesday &432,074&13,835&445,909\\
+Wednesday &440,031&252,672&692,703\\
+Thursday &456,752&2,216&458,968\\
+Friday &414,322&288,923&703,245\\\midrule
+Total &2,273,097&557,646&2,830,743\\\bottomrule
+\end{tabular}
+\end{table}
+\subsection{Audit findings}
+Extra copies were counted by pairing a hash of all numerical features with the original label; day was ignored. Conflicts were defined as feature hashes with more than one original label. The audit found 331,200 extra duplicate rows (11.70\%) and 719 distinct conflicting feature vectors affecting 7,144 rows (Fig.~\ref{ev:04}). Duplicate flows pose the clearest immediate threat: a random row split can put the same input in training and testing, rewarding memorization as detection. Conflicting labels mean identical inputs cannot always be classified consistently. Table~\ref{tab:audit} summarizes the findings.
+
+\begin{table}[!htbp]
+\caption{Key data-quality findings before cleaning.}\label{tab:audit}
+\centering\footnotesize
+\begin{tabular}{>{\raggedright\arraybackslash}p{.48\columnwidth}>{\raggedright\arraybackslash}p{.42\columnwidth}}
+\toprule Finding & Count / implication\\\midrule
+Extra exact duplicates &331,200; remove copies\\
+Conflicting vectors / rows &719 / 7,144; drop groups\\
+Broken web label strings &2,180; normalize names\\
+NaN: Flow Bytes/s &1,358; median impute\\
+Infinity: Bytes/s; Packets/s &1,509; 2,867; mark missing\\
+Negative: duration; Flow IAT Min &115; 2,891; mark missing\\
+Negative: Fwd/Bwd window bytes &1,001,189 / 1,441,552; includes sentinels\\
+Constant columns &8; remove after train fit\\
+Identical columns &14 (including constants)\\
+Destination Port &1; remove shortcut\\\bottomrule
+\end{tabular}
+\end{table}
+Negative values also occur in header lengths, inter-arrival times and rates (Fig.~\ref{ev:08}). Eight constant fields and copied columns provide no independent signal. Destination Port was removed because capture-specific services can form shortcuts. Raw label counts by family appear in Table~\ref{tab:attacks}; audit details are in Figs.~\ref{ev:02}--\ref{ev:09}.
+
+\section{Method (Tasks 2--4)}
+\subsection{Cleaning and independent partitions}
+Deterministic transformations precede splitting; statistical transformations learn only from training data. First, seven nonconstant duplicate features including \texttt{Fwd Header Length.1}, plus \texttt{Destination Port}, were removed, leaving 70 predictors. Web-attack label strings were normalized. Infinite and negative numerical measurements, including unknown window-size sentinels, were represented as missing rather than actual zeros.
+
+Feature hashes were recomputed after column removal and fixed invalid-value handling. Every member of ambiguous groups was discarded (83,116 rows), then one member of each nonconflicting hash group was retained, removing 548,467 extra copies. This reduced 2,830,743 rows to 2,199,160. Dropping columns first matters because rows that differ only by a discarded feature, such as port, become identical in the feature space used by the detector. Removing duplicates after splitting could leave copies in multiple partitions.
+
+A 70/15/15 stratified split used scikit-learn with random state 42. Table~\ref{tab:splits} reports the exact counts. Pairwise overlaps of pre-imputation feature hashes were 0 (train--validation), 0 (train--test), and 0 (validation--test). Split indices were saved to \texttt{results/manifest.npz} by the notebook (Fig.~\ref{ev:11}).
+\begin{table}[!htbp]
+\caption{Clean partition sizes and binary label counts.}\label{tab:splits}
+\centering\footnotesize
+\begin{tabular}{lrrr}
+\toprule Split &Benign&Attack&Total\\\midrule
+Train &1,304,087&235,325&1,539,412\\
+Validation &279,447&50,427&329,874\\
+Test &279,447&50,427&329,874\\\midrule
+Total &1,862,981&336,179&2,199,160\\\bottomrule
+\end{tabular}
+\end{table}
+The train-fitted pipeline consists of median imputation, zero-variance filtering and standardization. Eight constant columns were discarded, yielding 62 model inputs. The fitted medians, variance filter's support mask, and standardizer's means and scales were applied unchanged to validation and test. Fixed label normalization, predefined feature removal and invalid-value mapping do not estimate statistical parameters; imputation, scaling and variance filtering do. Fitting them on the complete dataset would disclose information about held-out examples. Hash independence before imputation does not rule out near-duplicates or collisions after imputation.
+
+\subsection{Classical baselines (Task 3)}
+Two scikit-learn classifiers \cite{pedregosa} were trained using identical splits and features. Balanced logistic regression (LR) measures the usefulness of a linear decision boundary; histogram gradient boosting (Tree) measures the performance of nonlinear feature interactions without a neural network. Trees can partition heterogeneous tabular feature ranges and learn interactions among rates, packet counts and duration without requiring linear effects.
+
+Hyperparameters were selected by maximum validation AP, with fits on a stratified 150,000-row subset of training data. Table~\ref{tab:tune} reports every candidate. LR used balanced class weights and up to 1,000 iterations. The tree used 100 boosting iterations with early stopping disabled. The winning settings, $C=1$ and 31 leaves, were refitted on the entire training partition. Full-training validation AP was 0.969966 (LR) and 0.999897 (Tree). See Figs.~\ref{ev:12} and \ref{ev:13}.
+\begin{table}[!htbp]
+\caption{Hyperparameter search on training subset.}\label{tab:tune}
+\centering\footnotesize
+\begin{tabular}{llrr}
+\toprule Model &Setting&Val. AP&Fit (s)\\\midrule
+LR &$C=0.1$&.961904&8.71\\
+LR &$C=1$&\textbf{.969443}&14.50\\
+Tree &leaves $=15$&.999720&7.95\\
+Tree &leaves $=31$&\textbf{.999819}&6.48\\\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{PyTorch MLP (Task 4)}
+The implementation uses PyTorch \cite{paszke} in Jupyter on a CPU. The architecture has 62 inputs, two hidden layers with 128 and 64 units, ReLU activations and dropout rates 0.30 and 0.20. The final layer returns one logit. Its 16,385 trainable parameters follow from
+\begin{equation}
+(62+1)128+(128+1)64+(64+1)=16,385.
+\end{equation}
+The positive class receives weight $w=N_0/N_1=5.5416$. Weighted binary cross-entropy for label $y$ and prediction logit $z$ is
+\begin{equation}
+\mathcal L=-[w y\log\sigma(z)+(1-y)\log(1-\sigma(z))].
+\end{equation}
+Weighting attack errors counteracts the benign majority while retaining all training records. PyTorch's \texttt{BCEWithLogitsLoss} applies sigmoid internally. At prediction time, sigmoid converts logits to scores.
+
+Seeds 42, 43 and 44 use Adam with learning rate $10^{-3}$, weight decay $10^{-5}$, batch size 2,048, and at most 30 epochs. Training stops after three consecutive epochs with no increase in validation AP. The best checkpoint is restored, with no test information used to choose it. Prediction uses batches of 8,192 with dropout disabled. Using test performance to choose a checkpoint would transform the test set into a tuning set. See Figs.~\ref{ev:14}, \ref{ev:17} and \ref{ev:18} for architecture, loop and outputs.
+
+\section{Results (Task 5)}
+\subsection{Learning curves and seed stability}
+\begin{figure*}[!t]
+\centering\includegraphics[width=.95\textwidth]{figures/learning_curves.png}
+\caption{Observed learning curves for seeds 42, 43 and 44. Top: training and validation weighted binary cross-entropy (dimensionless); bottom: validation average precision (dimensionless). Horizontal axis: epoch. Reproduced from the notebook output.}\label{fig:curves}
+\end{figure*}
+Fig.~\ref{fig:curves} shows decreasing weighted BCE and improving validation AP during early epochs. Validation loss remains below training loss over most epochs; dropout is active during training and inactive during validation, so losses are not computed under identical conditions. Later AP changes are small and not strictly monotonic. Best epochs were 15, 11 and 16 for seeds 42, 43 and 44, respectively.
+\begin{table}[!htbp]
+\caption{MLP training runs and validation thresholds.}\label{tab:seeds}
+\centering\footnotesize
+\begin{tabular}{rrrrr}
+\toprule Seed &Best epoch&Val. AP&Fit (s)&Threshold\\\midrule
+42&15&.998378&548.48&.899074\\
+43&11&.998198&444.22&.779030\\
+44&16&.998317&590.64&.654365\\\midrule
+Mean&--&.998297&527.78&--\\
+Sample SD&--&.000092&75.37&--\\\bottomrule
+\end{tabular}
+\end{table}
+Validation AP sample standard deviation is approximately $9.18\times10^{-5}$, suggesting consistent ranking quality across initializations on the same split. Thresholds are more variable; score calibration and threshold stability should not be inferred from AP. The three runs total 1,583.33 seconds (26.39 minutes), excluding preprocessing. The notebook prints Windows and Intel CPU identifiers; the exact CPU model name, RAM and complete package-version log are not available in the supplied evidence.
+
+\subsection{Test protocol and metrics}
+Every operating threshold maximizes F1 on validation and is held fixed on test. AP is the scikit-learn average precision measure,
+\begin{equation}
+\mathrm{AP}=\sum_n(R_n-R_{n-1})P_n,
+\end{equation}
+where $R_n$ and $P_n$ are recall and precision at successive score cutoffs. AP is useful under imbalance because it evaluates attack ranking with respect to false alarms. Accuracy can be high because most flows are benign. Precision is $TP/(TP+FP)$, recall is $TP/(TP+FN)$, F1 is their harmonic mean, and the false-positive rate is $FP/(FP+TN)$. ROC-AUC and accuracy provide additional context.
+
+The notebook performs one test prediction pass per fitted model and computes metrics from its scores. Inference time is normalized to 10,000 flows and excludes preprocessing. The MLP line reports arithmetic means of individual seed metrics, not an ensemble. Tables~\ref{tab:metrics}--\ref{tab:seedresults} give the results.
+\begin{table}[!htbp]
+\caption{Test metrics on clean partition.}\label{tab:metrics}
+\centering\footnotesize
+\begin{tabular}{lrrr}
+\toprule Metric&LR&Tree&MLP mean\\\midrule
+AP&.970210&\textbf{.999903}&.998305\\
+F1&.906470&\textbf{.997172}&.983842\\
+Precision&.928634&\textbf{.998073}&.985711\\
+Recall&.885339&\textbf{.996272}&.982020\\
+FPR&.012278&\textbf{.000347}&.002578\\
+ROC-AUC&.992888&\textbf{.999977}&.999627\\
+Accuracy&.972071&\textbf{.999136}&.995068\\\bottomrule
+\end{tabular}
+\end{table}
+\begin{table}[!htbp]
+\caption{Computational cost and operating thresholds.}\label{tab:cost}
+\centering\footnotesize
+\begin{tabular}{lrrr}
+\toprule Model&Fit (s)&s/10k flows&Threshold\\\midrule
+LR&224.565858&.008956&.736399\\
+Tree&50.536228&.072193&.474862\\
+MLP mean&527.778115&.010648&--\\\bottomrule
+\end{tabular}
+\par\smallskip Each MLP seed has its own threshold (Table~\ref{tab:seeds}).
+\end{table}
+\begin{table}[!htbp]
+\caption{Independent MLP test runs and sample SD.}\label{tab:seedresults}
+\centering\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lrrrr}
+\toprule Metric&Seed 42&Seed 43&Seed 44&SD\\\midrule
+AP&.998386&.998214&.998314&.000086\\
+F1&.985148&.983026&.983351&.001143\\
+Precision&.993088&.983524&.980520&.006563\\
+Recall&.977334&.982529&.986198&.004454\\
+FPR&.001227&.002970&.003536&.001203\\
+ROC-AUC&.999640&.999607&.999635&.000018\\
+Accuracy&.995495&.994813&.994895&.000372\\
+s/10k&.010745&.011062&.010136&.000470\\\bottomrule
+\end{tabular}
+\end{table}
+The tree has the highest test AP and its F1 and recall also exceed the MLP mean. The AP difference of 0.001598 is above the observed sample SD of MLP AP (0.000086). This is descriptive, not a statistical significance test across independent datasets. The tree trains about 10.44 times faster than an average MLP run, but MLP predicts about 6.78 times faster under this measurement. LR is fastest at inference, yet its detection metrics are substantially worse. The tree is the preferred model for this experiment when detection quality is the priority.
+
+\subsection{Confusion matrix and operational implications}
+Gradient boosting correctly identifies 279,350 benign and 50,239 attack flows (Fig.~\ref{fig:cm}), incorrectly flags 97 benign flows, and misses 188 attacks. At the observed test prevalence, a SOC processing one million flows daily would expect approximately
+\begin{equation}
+10^6\frac{97}{329,874}=294.05
+\end{equation}
+false positives per day if the distribution and threshold remain unchanged. For one million entirely benign flows, its FPR instead implies approximately 347 false positives. FPR is conditional on benign traffic.
+\begin{figure}[!htbp]
+\centering\includegraphics[width=.93\columnwidth]{figures/confusion_matrix.pdf}
+\caption{Gradient boosting confusion matrix on clean test data. Cells show flow counts; shading uses log-transformed counts to keep errors visible.}\label{fig:cm}
+\end{figure}
+The vendor claim of 99.9\% accuracy is plausible on this benchmark (the tree reaches 99.9136\%), but does not establish protection against rare attacks, low analyst workload or generalization. Operational workload depends on the real-world base rate, and missed attacks remain important even at high accuracy.
+
+\subsection{Attack-family coverage and errors}
+Table~\ref{tab:attacks} gives recall for attack families while preserving the binary prediction task. Heartbleed, Infiltration and SQL Injection appear as detected/total counts only because their sample sizes are too small for meaningful percentage-based conclusions. Bot flows are the weakness among adequately represented families: 121 of 219 are detected (55.25\%); 98 Bot misses account for 52.1\% of all 188 false negatives. Other missed families include DoS Hulk (46), DDoS (11), SSH-Patator (8) and Web Attack--XSS (6).
+\begin{table}[!htbp]
+\caption{Raw label counts and tree performance on test attacks.}\label{tab:attacks}
+\centering\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lrrr}
+\toprule Attack&Raw count&Detected/total&Recall\\\midrule
+Bot&1,966&121/219&.552511\\
+DDoS&128,027&19306/19317&.999431\\
+DoS GoldenEye&10,293&1523/1525&.998689\\
+DoS Hulk&231,073&25776/25822&.998219\\
+DoS Slowhttptest&5,499&776/779&.996149\\
+DoS slowloris&5,796&782/784&.997449\\
+FTP-Patator&7,938&872/873&.998855\\
+Heartbleed&11&1/1&--\\
+Infiltration&36&2/4&--\\
+PortScan&158,930&301/302&.996689\\
+SSH-Patator&5,897&481/489&.983640\\
+Web: Brute Force&1,507&215/220&.977273\\
+Web: SQL Injection&21&0/3&--\\
+Web: XSS&652&83/89&.932584\\\midrule
+Total&557,646&50239/50427&.996272\\\bottomrule
+\end{tabular}
+\end{table}
+The notebook selects five false negatives and five false positives for local inspection, then compares confusion categories using feature medians (Figs.~\ref{ev:22} and \ref{ev:23}). The five inspected benign false alarms have no backward packets and zero forward and backward payload bytes. Two Bot false negatives contain few packets; one has just one forward and one backward packet, both six bytes long. The inspected DDoS false negative has two forward and zero backward packets. The XSS false negative has three forward and one backward packet with zero payload bytes. A missed SSH-Patator flow, in contrast, contains 24 forward and 35 backward packets; low-volume patterns do not explain every miss.
+\begin{table}[!htbp]
+\caption{Median flow features by tree confusion category.}\label{tab:medians}
+\centering\footnotesize
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabular}{lrrrr}
+\toprule Feature&FN&FP&TN&TP\\\midrule
+Duration ($\mu$s)&202989.5&6430316&59433&65652648\\
+Fwd packets&2.5&4&2&5\\
+Bwd packets&1&0&2&5\\
+Fwd bytes&0&0&74&292\\
+Bwd bytes&6&0&172&11595\\
+Fwd max length (B)&0&0&44&239\\\bottomrule
+\end{tabular}
+\end{table}
+Table~\ref{tab:medians} supports the interpretation that many errors occur in sparse, short-payload communication patterns. False negatives have median forward payload of zero bytes, compared with 292 for true positives. False alarms also have zero median forward and backward payload. These are associations, not proof that these features causally determine predictions.
+
+\section{Leakage Experiment (Task 6)}
+The deliberately contaminated experiment keeps the same 70 features, fixed cleaning rules, binary target and tree hyperparameters, but partitions the original row indices without removing duplicates or conflicts and fits the preprocessing pipeline on every row. The same stratified 70/15/15 rule and validation threshold selection are used. This combines duplicate leakage and global preprocessing leakage; it is not an independent evaluation.
+
+The naive test partition contains 424,612 rows. Of those, 58,676 (13.82\%) have an exact raw-feature hash also present in training. After port removal and deterministic invalid-value replacement, the number grows to 103,775 (24.44\%). Removing features and mapping invalid entries to missing can make previously different rows indistinguishable. Figure~\ref{ev:25} contains the successful experiment's cell and outputs.
+\begin{table}[!htbp]
+\caption{Clean vs. deliberately leaky gradient boosting.}\label{tab:leak}
+\centering\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lrrr}
+\toprule Metric&Clean&Naive&Naive--clean\\\midrule
+AP&.999903&.999667&-.000236\\
+F1&.997172&.996589&-.000583\\
+Precision&.998073&.996071&-.002002\\
+Recall&.996272&.997107&+.000835\\
+FPR&.000347&.000965&+.000618\\
+ROC-AUC&.999977&.999951&-.000027\\
+Accuracy&.999136&.998655&-.000481\\
+Fit (s)&50.536228&67.375571&+16.839343\\
+s/10k flows&.072193&.092500&+.020307\\
+Threshold&.474862&.540736&+.065875\\
+Validation AP&.999897&.999679&-.000218\\\bottomrule
+\end{tabular}
+\end{table}
+Table~\ref{tab:leak} shows that the measured result is not uniform inflation. Naive recall increases by 0.000835, but AP, F1, precision, ROC-AUC and accuracy decrease; FPR increases. Precision changes most in absolute value among the six primary detection metrics, declining by 0.002002 (0.2002 percentage points). Naive FPR is nearly 2.78 times the clean FPR. Duplicate leakage can make examples easier to recognize, but retained conflicting labels and altered class mixture may impair precision. The effects of duplicate removal, distribution change and global fitting are confounded; individual contributions cannot be determined.
+
+Even a lower score from a contaminated experiment is not a valid estimate of independent future performance. Reviewers can request the manifest and hash-overlap counts after feature removal, inspect when the imputer and scaler were fitted, confirm data and label cleaning before splitting, and verify that threshold and checkpoint selection avoided test data. Publishing preparation code alongside scores enables reproducibility \cite{arp2022}.
+
+\section{Discussion and Limitations}
+\subsection{Interpretation and deployment}
+LR's AP of 0.970210 shows that the dataset is highly separable even with a linear model, but nonlinear interactions improve the results. The tree's AP of 0.999903 and FPR of 0.000347 indicate an advantage on these tabular data; the MLP's strong but lower AP does not establish that increased complexity is justified. For one million flows, tree prediction time extrapolates to 7.22 seconds, versus 1.06 seconds for an average MLP run. This omits ingestion, preprocessing, concurrency and deployment overhead. A real SOC should assess total latency and alert handling costs before choosing a detector.
+
+\subsection{Threats to validity}
+Clean partitions rule out exact shared hashes under the fixed pre-imputation representation, but cannot guarantee independence of correlated flows, hosts, sessions or capture days. Stratified random splitting retains capture-specific patterns and does not simulate future traffic; chronological or group-based external validation would be more informative. Float32 rounding and imputation can affect whether samples are distinguishable. Replacing negative sentinels with missing values may remove information about connection state. Future work can compare missingness flags on training and validation only.
+
+Public labels are imperfect \cite{engelen2021}; dropping conflicting groups is a conservative rule rather than a complete label correction. Rare attacks limit conclusions, and the binary formulation does not distinguish attack family at prediction. The comparison uses one split and three MLP seeds; there are no confidence intervals across independent captures, no robustness assessment, and no measurement of calibration or changes in production prevalence. The leaky experiment changes population and training size simultaneously, so it cannot isolate leakage's causal effect.
+
+\subsection{Reproducibility and evidence scope}
+NumPy and scikit-learn use seed 42 and the MLP uses PyTorch/NumPy seeds 42, 43 and 44. The recorded hardware is Windows with Intel64 Family 6 Model 186 Stepping 2 CPU; PyTorch uses at most four threads. Total elapsed time was 53.07 minutes, including possible interactive delays. Code writes audit tables, manifest indices, checkpoints, metrics and error analyses locally. The report package excludes the dataset as required. Appendix A reproduces authentic execution screenshots. The repository URL and verified commit references were not provided; an executed notebook and Git log must accompany submission.
+\section{Conclusion}
+The audit identified duplication, conflicting labels, invalid measurements and redundant features. Following cleaning and train-only preprocessing, 2,199,160 flows were partitioned with zero shared pre-imputation hashes. Gradient boosting had the best test AP and F1 (0.999903 and 0.997172), outperforming the three-seed PyTorch MLP mean AP of 0.998305. However, it missed 188 attacks, including 98 Bot flows, and would generate roughly 294 false positives per million flows at observed prevalence. The naive split shared many feature vectors with training yet did not consistently improve metrics. High benchmark accuracy cannot substitute for documented independent evaluation and operational error analysis.
+\clearpage
+\begin{thebibliography}{00}
+\bibitem{cic} Canadian Institute for Cybersecurity, University of New Brunswick, \emph{Intrusion detection evaluation dataset (CIC-IDS2017)}, 2017. [Online]. Available: \url{https://www.unb.ca/cic/datasets/ids-2017.html}
+\bibitem{arp2022} D. Arp, E. Quiring, F. Pendlebury, A. Warnecke, F. Pierazzi, C. Wressnegger, L. Cavallaro, and K. Rieck, \emph{Dos and don'ts of machine learning in computer security}, in Proc. 31st USENIX Security Symp., 2022, pp. 3971--3988.
+\bibitem{engelen2021} G. Engelen, V. Rimmer, and W. Joosen, \emph{Troubleshooting an intrusion detection dataset: the CICIDS2017 case study}, in 2021 IEEE Security and Privacy Workshops, pp. 7--12, doi: 10.1109/SPW53761.2021.00009.
+\bibitem{pedregosa} F. Pedregosa et al., \emph{Scikit-learn: Machine learning in Python}, J. Mach. Learn. Res., vol. 12, pp. 2825--2830, 2011.
+\bibitem{paszke} A. Paszke et al., \emph{PyTorch: An imperative style, high-performance deep learning library}, in Advances in Neural Information Processing Systems, vol. 32, 2019.
+\end{thebibliography}
+\clearpage
+\onecolumn
+\appendices
+\section{Evidence from the Executed Notebook}
+The screenshots below were supplied from the original Jupyter execution. Output-only captures are paired with related code captures where available. Some initial cells and output continuations were captured separately and do not show the execution counter. The unsuccessful memory-release cell is retained for transparency, followed by the corrected run. The original executed notebook should provide the complete code, counters and outputs.
+\renewcommand{\thefigure}{A\arabic{figure}}
+\setcounter{figure}{0}
+\newcommand{\ev}[2]{\par\noindent\begin{minipage}{\textwidth}\centering
+\includegraphics[width=\textwidth,height=.67\textheight,keepaspectratio]{evidence/cell#1.png}
+\refstepcounter{figure}\label{ev:#1}\par\smallskip{\footnotesize Fig.~\thefigure. #2}\end{minipage}\par\medskip}
+\ev{00}{Task 1: archive loading and checksum-verification code in Jupyter.}
+\ev{01}{Task 1: checksum verified and recorded Windows/Intel CPU environment.}
+\clearpage
+\ev{02}{Task 1: raw distribution by capture day (output).}
+\ev{03}{Task 1: raw distribution by eight source CSVs (output continuation).}
+\clearpage
+\ev{04}{Task 1: exact duplicate and conflicting feature-vector counts, cell 2.}
+\ev{05}{Task 1: per-day and per-label audit output, first portion.}
+\clearpage
+\ev{06}{Task 1: per-day and per-label audit output, lower rows.}
+\ev{07}{Task 1: per-day/per-label audit output, additional negative-value columns.}
+\clearpage
+\ev{08}{Task 1: final audit, invalid values, row-level findings and constants.}
+\clearpage
+\ev{09}{Task 1: final audit, remaining constants and copied columns.}
+\clearpage
+\ev{10}{Task 2: label repair, column removal and deduplication, including counts, cell 4.}
+\ev{11}{Task 2: split counts, zero overlap, manifest and train-only preprocessing, cells 5 and 6.}
+\clearpage
+\ev{12}{Task 3: hyperparameters and validation AP search, cell 7.}
+\ev{13}{Task 3: validation F1 threshold selection and final baseline fits, cell 8.}
+\clearpage
+\ev{14}{Task 4: PyTorch model class, parameter count and positive-class weight, cell 9.}
+\ev{17}{Task 4: Adam training loop, AP checkpointing and early stopping, cell 10.}
+\clearpage
+\ev{18}{Task 4: three seeds, training time, best epochs, thresholds, curves and validation AP mean/SD (output).}
+\ev{19}{Task 5: individual and aggregate model test metrics (output).}
+\clearpage
+\ev{20}{Task 5: tree confusion matrix and daily false positives (output).}
+\ev{21}{Task 5: attack-family detected/total counts and recall, cell 13.}
+\clearpage
+\ev{22}{Task 5: ten inspected misclassified flows, cell 14.}
+\ev{23}{Task 5: false negatives by family, false positives and confusion-group medians (output continuation).}
+\clearpage
+\ev{24}{Task 6: earlier interrupted cell, NameError during memory release; no metrics obtained.}
+\ev{25}{Task 6: corrected memory release, overlap counts, clean/naive metrics and elapsed time, cell 17.}
+\clearpage
+\section{Individual Contribution and Disclosure}
+\textbf{Student:} Aldemkhan Shapagat (CS2432). This report presents the student's supplied execution evidence for data audit, cleaning, baseline models, PyTorch MLP, error evaluation and leakage comparison. The exact individual contribution statement and commit links must be verified by the student before submission. No repository link or Git commit hash was supplied.
+ 
+\textbf{Data and software:} Public CIC-IDS2017 MachineLearningCSV archive, Python, NumPy, pandas, scikit-learn, PyTorch, Matplotlib and Jupyter. No externally pretrained model weights were used. Academic sources are cited. The numerical outputs are transcribed from the supplied notebook screenshots; the confusion matrix uses the same counts, and learning curves reproduce the original plots.
+ 
+\textbf{AI disclosure:} OpenAI ChatGPT assisted with assignment guidance, code assistance, transcription and interpretation of screenshot outputs, English drafting and LaTeX formatting. The experiment was run in the student's environment; the report preparation did not independently rerun the full dataset. The student must verify the results against the executed notebook, understand the implementation, and confirm that AI use was permitted by the instructor before submission.
+ 
+\textbf{Git repository / commit references:} Not yet provided; replace this statement with the actual URL or exported Git log and authentic contribution references before submitting.
+\end{document}

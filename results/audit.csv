@@ -1,0 +1,42 @@
+Issue,Field,Rows,Action
+Negative,Flow Duration,115,Inspect sentinel or invalid measurement
+NaN,Flow Bytes/s,1358,Train median
+Infinity,Flow Bytes/s,1509,Replace with missing
+Negative,Flow Bytes/s,85,Inspect sentinel or invalid measurement
+Infinity,Flow Packets/s,2867,Replace with missing
+Negative,Flow Packets/s,115,Inspect sentinel or invalid measurement
+Negative,Flow IAT Mean,115,Inspect sentinel or invalid measurement
+Negative,Flow IAT Max,115,Inspect sentinel or invalid measurement
+Negative,Flow IAT Min,2891,Inspect sentinel or invalid measurement
+Negative,Fwd IAT Min,17,Inspect sentinel or invalid measurement
+Negative,Fwd Header Length,35,Inspect sentinel or invalid measurement
+Negative,Bwd Header Length,22,Inspect sentinel or invalid measurement
+Negative,Fwd Header Length.1,35,Inspect sentinel or invalid measurement
+Negative,Init_Win_bytes_forward,1001189,Inspect sentinel or invalid measurement
+Negative,Init_Win_bytes_backward,1441552,Inspect sentinel or invalid measurement
+Negative,min_seg_size_forward,35,Inspect sentinel or invalid measurement
+duplicate,rows,331200,Remove copies before split
+conflict,rows,7144,Discard ambiguous groups
+encoding,rows,2180,Normalize web labels
+Constant,Bwd PSH Flags,2830743,Check again on train
+Constant,Bwd URG Flags,2830743,Check again on train
+Constant,Fwd Avg Bytes/Bulk,2830743,Check again on train
+Constant,Fwd Avg Packets/Bulk,2830743,Check again on train
+Constant,Fwd Avg Bulk Rate,2830743,Check again on train
+Constant,Bwd Avg Bytes/Bulk,2830743,Check again on train
+Constant,Bwd Avg Packets/Bulk,2830743,Check again on train
+Constant,Bwd Avg Bulk Rate,2830743,Check again on train
+Copy,Bwd URG Flags,2830743,Same as Bwd PSH Flags
+Copy,SYN Flag Count,2830743,Same as Fwd PSH Flags
+Copy,CWE Flag Count,2830743,Same as Fwd URG Flags
+Copy,Avg Fwd Segment Size,2830743,Same as Fwd Packet Length Mean
+Copy,Avg Bwd Segment Size,2830743,Same as Bwd Packet Length Mean
+Copy,Fwd Header Length.1,2830743,Same as Fwd Header Length
+Copy,Fwd Avg Bytes/Bulk,2830743,Same as Bwd PSH Flags
+Copy,Fwd Avg Packets/Bulk,2830743,Same as Bwd PSH Flags
+Copy,Fwd Avg Bulk Rate,2830743,Same as Bwd PSH Flags
+Copy,Bwd Avg Bytes/Bulk,2830743,Same as Bwd PSH Flags
+Copy,Bwd Avg Packets/Bulk,2830743,Same as Bwd PSH Flags
+Copy,Bwd Avg Bulk Rate,2830743,Same as Bwd PSH Flags
+Copy,Subflow Fwd Packets,2830743,Same as Total Fwd Packets
+Copy,Subflow Bwd Packets,2830743,Same as Total Backward Packets
